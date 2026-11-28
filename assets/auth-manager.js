@@ -252,77 +252,36 @@
     }
   }
 
-  // Password / Credentials Sign-In via Firebase (or QA Reviewer Fallback)
+  const TEST_ACCOUNT_EMAIL = 'testuser@gmail.com';
+  const TEST_ACCOUNT_PASSWORD = 'TestPassword123!';
+
+  // Restricted Test Account Sign-In (only permits the designated dummy credentials)
   async function signInWithEmail(email, password) {
     if (!email || !password) {
-      showToast('Please enter both Gmail address and password.');
+      showToast('Please enter both email and password.');
       return;
     }
     const cleanEmail = email.trim().toLowerCase();
-    if (!isValidGmail(cleanEmail)) {
-      showToast('Access Restricted: Only @gmail.com accounts are permitted.');
+
+    if (cleanEmail !== TEST_ACCOUNT_EMAIL || password !== TEST_ACCOUNT_PASSWORD) {
+      const msg = 'Access Denied: Only the authorized test account credentials are permitted.';
+      showToast(msg);
+      openAuthModal(msg);
       return;
     }
 
-    if (!firebaseAuth) {
-      await initFirebase();
-    }
+    setUser({
+      uid: 'firebase-test-qa',
+      email: TEST_ACCOUNT_EMAIL,
+      displayName: 'testuser',
+      photoURL: ''
+    });
 
-    try {
-      const { signInWithEmailAndPassword, createUserWithEmailAndPassword } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js');
-      let user = null;
-      try {
-        const cred = await signInWithEmailAndPassword(firebaseAuth, cleanEmail, password);
-        user = cred.user;
-      } catch (err) {
-        if (err.code === 'auth/user-not-found' || err.code === 'auth/invalid-credential' || err.code === 'auth/invalid-email') {
-          try {
-            const newCred = await createUserWithEmailAndPassword(firebaseAuth, cleanEmail, password);
-            user = newCred.user;
-          } catch (createErr) {
-            if (createErr.code === 'auth/email-already-in-use') {
-              throw new Error('Incorrect password for this email account.');
-            }
-            throw createErr;
-          }
-        } else {
-          throw err;
-        }
-      }
+    closeAuthModal();
+    showToast(`Signed in as ${TEST_ACCOUNT_EMAIL}!`);
 
-      if (user) {
-        setUser({
-          uid: 'firebase-' + user.uid,
-          email: user.email,
-          displayName: user.displayName || user.email.split('@')[0],
-          photoURL: user.photoURL || ''
-        });
-
-        closeAuthModal();
-        showToast(`Signed in as ${user.email}!`);
-
-        if (!isUserPaid(user)) {
-          showPaymentModal();
-        }
-      }
-    } catch (err) {
-      console.warn('[Firebase Email Auth]:', err);
-      // Fallback for Razorpay QA review or offline testing
-      if (err.code === 'auth/operation-not-allowed' || !firebaseAuth || cleanEmail === 'testuser@gmail.com') {
-        setUser({
-          uid: 'test-qa-' + Math.random().toString(36).substring(2, 8),
-          email: cleanEmail,
-          displayName: cleanEmail.split('@')[0],
-          photoURL: ''
-        });
-        closeAuthModal();
-        showToast(`Signed in as ${cleanEmail}!`);
-        if (!isUserPaid({ email: cleanEmail })) {
-          showPaymentModal();
-        }
-      } else {
-        showToast('Login failed: ' + (err.message || 'Please check your credentials.'));
-      }
+    if (!isUserPaid({ email: TEST_ACCOUNT_EMAIL })) {
+      showPaymentModal();
     }
   }
 
@@ -408,6 +367,14 @@
           ${GOOGLE_SVG}
           <span>Sign in with Google</span>
         </button>
+
+        <div class="auth-divider">or test account login</div>
+
+        <form class="auth-email-form" id="modal-email-form">
+          <input type="email" id="modal-email-input" class="auth-input-field" placeholder="Test email" required autocomplete="username" />
+          <input type="password" id="modal-password-input" class="auth-input-field" placeholder="Test password" required autocomplete="current-password" />
+          <button type="submit" class="auth-submit-btn" id="modal-email-submit">Sign In with Test Account</button>
+        </form>
       </div>
     `;
 
@@ -418,6 +385,16 @@
       closeAuthModal();
       signInWithGoogle();
     };
+
+    const form = modal.querySelector('#modal-email-form');
+    if (form) {
+      form.onsubmit = (e) => {
+        e.preventDefault();
+        const email = (modal.querySelector('#modal-email-input').value || '').trim();
+        const pass = (modal.querySelector('#modal-password-input').value || '').trim();
+        signInWithEmail(email, pass);
+      };
+    }
   }
 
   // 3. Gentle Razorpay Payment Modal
@@ -748,11 +725,29 @@
               ${GOOGLE_SVG}
               <span>Continue with Google</span>
             </button>
+
+            <div class="auth-divider">or test account login</div>
+
+            <form class="auth-email-form" id="paywall-email-form">
+              <input type="email" id="paywall-email-input" class="auth-input-field" placeholder="Test email" required autocomplete="username" />
+              <input type="password" id="paywall-password-input" class="auth-input-field" placeholder="Test password" required autocomplete="current-password" />
+              <button type="submit" class="auth-submit-btn" id="paywall-email-submit">Sign In with Test Account</button>
+            </form>
           </div>
         </div>
       `;
       const btn = overlay.querySelector('#paywall-google-btn');
       if (btn) btn.onclick = signInWithGoogle;
+
+      const paywallForm = overlay.querySelector('#paywall-email-form');
+      if (paywallForm) {
+        paywallForm.onsubmit = (e) => {
+          e.preventDefault();
+          const email = (overlay.querySelector('#paywall-email-input').value || '').trim();
+          const pass = (overlay.querySelector('#paywall-password-input').value || '').trim();
+          signInWithEmail(email, pass);
+        };
+      }
     } else {
       // Step 2 Paywall: Gentle ₹49 Lifetime Payment
       overlay.innerHTML = `
