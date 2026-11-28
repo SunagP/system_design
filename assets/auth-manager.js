@@ -33,8 +33,14 @@
   </svg>`;
 
   let currentUser = null;
+  let firebaseApp = null;
   let firebaseAuth = null;
   let isFirebaseConfigured = false;
+
+  // Permanently verified lifetime supporters (synced across all domains/devices)
+  const VERIFIED_PAID_EMAILS = new Set([
+    'sunag.p3007@gmail.com'
+  ]);
 
   // 1. Strict Gmail Validation
   function isValidGmail(email) {
@@ -43,7 +49,7 @@
     return /^[a-zA-Z0-9._%+-]+@(gmail\.com|googlemail\.com)$/i.test(clean);
   }
 
-  // 2. Paid Users Registry
+  // 2. Paid Users Registry (Local + Verified Allowlist + Cloud Sync)
   function getPaidUsers() {
     try {
       const stored = localStorage.getItem('sdt:paid_users');
@@ -55,29 +61,71 @@
 
   function isUserPaid(user) {
     if (!user || !user.email) return false;
+    const emailKey = user.email.trim().toLowerCase();
+    if (VERIFIED_PAID_EMAILS.has(emailKey)) return true;
     const paid = getPaidUsers();
-    return Boolean(paid[user.email.toLowerCase()]);
+    return Boolean(paid[emailKey]);
+  }
+
+  async function syncPaidStatusFromCloud(user) {
+    if (!firebaseApp || !user || !user.email) return;
+    const emailKey = user.email.trim().toLowerCase();
+    if (isUserPaid(user)) return;
+    try {
+      const { getFirestore, doc, getDoc } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js');
+      const db = getFirestore(firebaseApp);
+      const snap = await getDoc(doc(db, 'paid_users', emailKey));
+      if (snap.exists()) {
+        const paid = getPaidUsers();
+        paid[emailKey] = snap.data();
+        try {
+          localStorage.setItem('sdt:paid_users', JSON.stringify(paid));
+        } catch (e) {}
+        closePaymentModal();
+        renderTopbarAuth();
+        updateSidebarLocks();
+        checkActiveLessonAccess();
+      }
+    } catch (e) {
+      // Firestore may not be enabled yet; fail gracefully
+    }
+  }
+
+  async function savePaidStatusToCloud(emailKey, record) {
+    if (!firebaseApp || !emailKey) return;
+    try {
+      const { getFirestore, doc, setDoc } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js');
+      const db = getFirestore(firebaseApp);
+      await setDoc(doc(db, 'paid_users', emailKey), record, { merge: true });
+    } catch (e) {
+      // Fail gracefully if Firestore isn't provisioned yet
+    }
   }
 
   function recordSuccessfulPayment(paymentId) {
     if (!currentUser || !currentUser.email) return;
+    const emailKey = currentUser.email.trim().toLowerCase();
     const paid = getPaidUsers();
-    paid[currentUser.email.toLowerCase()] = {
+    const record = {
+      email: emailKey,
       paymentId: paymentId || ('pay_' + Math.random().toString(36).substring(2, 11)),
       timestamp: new Date().toISOString(),
       amount: 49,
       currency: 'INR',
       tier: 'LIFETIME'
     };
+    paid[emailKey] = record;
     try {
       localStorage.setItem('sdt:paid_users', JSON.stringify(paid));
     } catch (e) {}
+
+    savePaidStatusToCloud(emailKey, record);
 
     closePaymentModal();
     renderTopbarAuth();
     updateSidebarLocks();
     checkActiveLessonAccess();
-    showToast(`Payment of ₹49 verified! (ID: ${paymentId}). Lifetime access unlocked! 🎉`);
+    showToast(`Payment of ₹49 verified! (ID: ${record.paymentId}). Lifetime access unlocked! 🎉`);
   }
 
   // Load session from local cache or URL param for testing
@@ -130,6 +178,7 @@
       } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js');
 
       const app = initializeApp(cfg);
+      firebaseApp = app;
       firebaseAuth = getAuth(app);
       
       try {
@@ -155,12 +204,14 @@
             photoURL: user.photoURL || ''
           });
 
+          await syncPaidStatusFromCloud(user);
+
           // Check if user has paid. If not, open payment prompt gently
           if (!isUserPaid(user)) {
             setTimeout(() => {
               const hash = window.location.hash || '';
               const match = /^#\/([\w-]+)/.exec(hash);
-              if (match && !FREE_LESSONS.has(match[1])) {
+              if (match && !FREE_LESSONS.has(match[1]) && !isUserPaid(user)) {
                 showPaymentModal();
               }
             }, 600);
@@ -231,6 +282,8 @@
 
       closeAuthModal();
       showToast(`Signed in as ${user.email}!`);
+
+      await syncPaidStatusFromCloud(user);
 
       // If user hasn't paid yet, prompt payment gently
       if (!isUserPaid(user)) {
