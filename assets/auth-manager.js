@@ -20,6 +20,44 @@
     'load-balancing'
   ]);
 
+  const FREE_PRACTICE = new Set([
+    'db-melting',
+    'retry-storm',
+    'spof'
+  ]);
+
+  const FREE_BLUEPRINTS = new Set([
+    'saas',
+    'shop'
+  ]);
+
+  const FREE_CHEATSHEETS = new Set([
+    'foundations',
+    'scaling',
+    'data'
+  ]);
+
+  function isFreeSectionItem(sectionId, itemId) {
+    if (!itemId) return true; // Hub pages (#/practice, #/blueprints, #/cheatsheets) are open to browse
+    if (sectionId === 'practice') return FREE_PRACTICE.has(itemId);
+    if (sectionId === 'blueprints') return FREE_BLUEPRINTS.has(itemId);
+    if (sectionId === 'cheatsheets') return FREE_CHEATSHEETS.has(itemId);
+    return false;
+  }
+
+  function isCurrentRouteFree() {
+    const hash = window.location.hash || '';
+    const section = document.documentElement.dataset.section || '';
+    const match = /^#\/([\w-]+)(?:\/([\w-]+))?/.exec(hash);
+    if (!match) return !section;
+    const routeSection = match[1];
+    const subId = match[2] || '';
+    if (routeSection === 'practice' || routeSection === 'blueprints' || routeSection === 'cheatsheets') {
+      return isFreeSectionItem(routeSection, subId);
+    }
+    return FREE_LESSONS.has(routeSection);
+  }
+
   const GOOGLE_SVG = `<svg class="google-btn__icon" viewBox="0 0 24 24">
     <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
     <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
@@ -206,12 +244,10 @@
 
           await syncPaidStatusFromCloud(user);
 
-          // Check if user has paid. If not, open payment prompt gently
+          // Check if user has paid. If not, open payment prompt gently when viewing gated content
           if (!isUserPaid(user)) {
             setTimeout(() => {
-              const hash = window.location.hash || '';
-              const match = /^#\/([\w-]+)/.exec(hash);
-              if (match && !FREE_LESSONS.has(match[1]) && !isUserPaid(user)) {
+              if (!isCurrentRouteFree() && !isUserPaid(user)) {
                 showPaymentModal();
               }
             }, 600);
@@ -734,14 +770,29 @@
       }
     });
 
-    const navItems = document.querySelectorAll('.drawer-nav .nav__item[data-nav]');
-    navItems.forEach((btn) => {
-      const navId = btn.getAttribute('data-nav');
-      btn.querySelectorAll('.lesson-lock-icon').forEach(el => el.remove());
-      if (navId !== 'learn' && !hasPaid) {
+    // Clear any top-level nav locks since Practice/Blueprints/Cheatsheets each include free sections
+    document.querySelectorAll('.drawer-nav .nav__item[data-nav] .lesson-lock-icon').forEach(el => el.remove());
+
+    // Mark locked cards inside Practice / Blueprints / Cheatsheets hubs
+    const sectionCards = document.querySelectorAll('#page a[href^="#/practice/"], #page a[href^="#/blueprints/"], #page a[href^="#/cheatsheets/"]');
+    sectionCards.forEach((card) => {
+      const href = card.getAttribute('href') || '';
+      const m = /^#\/(practice|blueprints|cheatsheets)\/([\w-]+)/.exec(href);
+      if (!m) return;
+      const sec = m[1];
+      const itemId = m[2];
+      card.querySelectorAll('.lesson-lock-icon').forEach(el => el.remove());
+      if (hasPaid || isFreeSectionItem(sec, itemId)) {
+        card.classList.remove('is-locked');
+      } else {
+        card.classList.add('is-locked');
         const lockSpan = document.createElement('span');
         lockSpan.innerHTML = LOCK_SVG;
-        btn.appendChild(lockSpan.firstElementChild);
+        const icon = lockSpan.firstElementChild;
+        icon.style.marginLeft = '6px';
+        icon.style.flexShrink = '0';
+        const titleEl = card.querySelector('h3, h4, strong, .card__title, .bp-card__title, .cs-card__title') || card;
+        titleEl.appendChild(icon);
       }
     });
   }
@@ -751,18 +802,18 @@
     const hash = window.location.hash || '';
     const section = document.documentElement.dataset.section || '';
     const match = /^#\/([\w-]+)(?:\/([\w-]+))?/.exec(hash);
-    const lessonId = section || (match ? match[1] : '');
-    if (!lessonId) return;
+    if (!match && !section) return;
 
+    const routeSection = match ? match[1] : section;
     const isSectionView = section === 'practice' || section === 'blueprints' || section === 'cheatsheets'
-      || lessonId === 'practice' || lessonId === 'blueprints' || lessonId === 'cheatsheets';
-    const isFree = !isSectionView && FREE_LESSONS.has(lessonId);
+      || routeSection === 'practice' || routeSection === 'blueprints' || routeSection === 'cheatsheets';
+    const isFree = isCurrentRouteFree();
     const hasPaid = currentUser && isUserPaid(currentUser);
 
     const oldOverlay = document.getElementById('lesson-paywall-overlay');
     if (oldOverlay) oldOverlay.remove();
 
-    // If it's a free lesson, or the user is signed in & has paid: FULL ACCESS!
+    // If it's a free lesson/section item, or the user is signed in & has paid: FULL ACCESS!
     if (isFree || hasPaid) {
       return;
     }
