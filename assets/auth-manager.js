@@ -717,9 +717,15 @@
       }
     }
 
+    const hasPaid = Boolean(currentUser && isUserPaid(currentUser));
+    const authKey = currentUser ? `${currentUser.email}|${hasPaid ? '1' : '0'}` : 'anon';
+    if (container.dataset.authKey === authKey && container.childElementCount > 0) {
+      return;
+    }
+    container.dataset.authKey = authKey;
+
     if (currentUser) {
       const initial = (currentUser.displayName || currentUser.email || 'U')[0].toUpperCase();
-      const hasPaid = isUserPaid(currentUser);
 
       container.innerHTML = `
         <div class="user-badge" title="Signed in: ${currentUser.email} (${hasPaid ? 'Lifetime Supporter' : 'Free Preview'})">
@@ -746,26 +752,31 @@
     }
   }
 
-  // 6. Sidebar Locks
+  // 6. Sidebar & Hub Card Locks (idempotent)
   function updateSidebarLocks() {
     const lessonItems = document.querySelectorAll('.sidebar .lesson[data-lesson]');
-    const hasPaid = currentUser && isUserPaid(currentUser);
+    const hasPaid = Boolean(currentUser && isUserPaid(currentUser));
 
     lessonItems.forEach((li) => {
       const id = li.getAttribute('data-lesson');
       const isFree = FREE_LESSONS.has(id);
-      const link = li.querySelector('a');
+      const shouldLock = !(hasPaid || isFree);
+      const existingIcon = li.querySelector('.lesson-lock-icon');
+      const isCurrentlyLocked = li.classList.contains('is-locked');
 
-      li.querySelectorAll('.lesson-lock-icon, .lesson-free-tag').forEach(el => el.remove());
-
-      if (hasPaid || isFree) {
-        li.classList.remove('is-locked');
-      } else {
+      if (!shouldLock) {
+        if (isCurrentlyLocked) li.classList.remove('is-locked');
+        if (existingIcon) existingIcon.remove();
+        li.querySelectorAll('.lesson-free-tag').forEach(el => el.remove());
+      } else if (!isCurrentlyLocked || !existingIcon) {
         li.classList.add('is-locked');
-        if (link) {
-          const lockSpan = document.createElement('span');
-          lockSpan.innerHTML = LOCK_SVG;
-          link.appendChild(lockSpan.firstElementChild);
+        if (!existingIcon) {
+          const link = li.querySelector('a');
+          if (link) {
+            const lockSpan = document.createElement('span');
+            lockSpan.innerHTML = LOCK_SVG;
+            link.appendChild(lockSpan.firstElementChild);
+          }
         }
       }
     });
@@ -781,18 +792,24 @@
       if (!m) return;
       const sec = m[1];
       const itemId = m[2];
-      card.querySelectorAll('.lesson-lock-icon').forEach(el => el.remove());
-      if (hasPaid || isFreeSectionItem(sec, itemId)) {
-        card.classList.remove('is-locked');
-      } else {
+      const shouldLock = !(hasPaid || isFreeSectionItem(sec, itemId));
+      const existingIcon = card.querySelector('.lesson-lock-icon');
+      const isCurrentlyLocked = card.classList.contains('is-locked');
+
+      if (!shouldLock) {
+        if (isCurrentlyLocked) card.classList.remove('is-locked');
+        if (existingIcon) existingIcon.remove();
+      } else if (!isCurrentlyLocked || !existingIcon) {
         card.classList.add('is-locked');
-        const lockSpan = document.createElement('span');
-        lockSpan.innerHTML = LOCK_SVG;
-        const icon = lockSpan.firstElementChild;
-        icon.style.marginLeft = '6px';
-        icon.style.flexShrink = '0';
-        const titleEl = card.querySelector('h3, h4, strong, .card__title, .bp-card__title, .cs-card__title') || card;
-        titleEl.appendChild(icon);
+        if (!existingIcon) {
+          const lockSpan = document.createElement('span');
+          lockSpan.innerHTML = LOCK_SVG;
+          const icon = lockSpan.firstElementChild;
+          icon.style.marginLeft = '6px';
+          icon.style.flexShrink = '0';
+          const titleEl = card.querySelector('h3, h4, strong, .card__title, .bp-card__title, .cs-card__title') || card;
+          titleEl.appendChild(icon);
+        }
       }
     });
   }
@@ -926,35 +943,58 @@
     });
   }
 
-  // Lifecycle listeners
-  const observer = new MutationObserver(() => {
-    renderTopbarAuth();
-    updateSidebarLocks();
-    const section = document.documentElement.dataset.section || '';
-    if ((section === 'practice' || section === 'blueprints' || section === 'cheatsheets')
-        && !document.getElementById('lesson-paywall-overlay')
-        && !(currentUser && isUserPaid(currentUser))) {
-      const pageEl = document.getElementById('page');
-      if (pageEl && pageEl.children.length > 0) {
-        checkActiveLessonAccess();
+  // Lifecycle listeners (debounced & disconnected during own DOM updates to prevent mutation loops)
+  let observerTimer = null;
+  let observerTarget = null;
+
+  function syncUIWithoutLoop() {
+    observer.disconnect();
+    try {
+      renderTopbarAuth();
+      updateSidebarLocks();
+      const section = document.documentElement.dataset.section || '';
+      if ((section === 'practice' || section === 'blueprints' || section === 'cheatsheets')
+          && !document.getElementById('lesson-paywall-overlay')
+          && !(currentUser && isUserPaid(currentUser))
+          && !isCurrentRouteFree()) {
+        const pageEl = document.getElementById('page');
+        if (pageEl && pageEl.children.length > 0) {
+          checkActiveLessonAccess();
+        }
+      }
+    } finally {
+      if (observerTarget) {
+        observer.observe(observerTarget, { childList: true, subtree: true });
       }
     }
+  }
+
+  const observer = new MutationObserver(() => {
+    if (observerTimer) return;
+    observerTimer = setTimeout(() => {
+      observerTimer = null;
+      syncUIWithoutLoop();
+    }, 80);
   });
 
   window.addEventListener('DOMContentLoaded', () => {
     initFirebase();
-    renderTopbarAuth();
-    updateSidebarLocks();
+    observerTarget = document.getElementById('app') || document.body;
+    syncUIWithoutLoop();
     checkActiveLessonAccess();
-    if (document.body) {
-      observer.observe(document.body, { childList: true, subtree: true });
-    }
   });
 
   window.addEventListener('hashchange', () => {
     setTimeout(() => {
-      checkActiveLessonAccess();
-      updateSidebarLocks();
+      observer.disconnect();
+      try {
+        checkActiveLessonAccess();
+        updateSidebarLocks();
+      } finally {
+        if (observerTarget) {
+          observer.observe(observerTarget, { childList: true, subtree: true });
+        }
+      }
     }, 80);
   });
 
