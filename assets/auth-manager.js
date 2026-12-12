@@ -733,16 +733,30 @@
         }
       }
     });
+
+    const navItems = document.querySelectorAll('.drawer-nav .nav__item[data-nav]');
+    navItems.forEach((btn) => {
+      const navId = btn.getAttribute('data-nav');
+      btn.querySelectorAll('.lesson-lock-icon').forEach(el => el.remove());
+      if (navId !== 'learn' && !hasPaid) {
+        const lockSpan = document.createElement('span');
+        lockSpan.innerHTML = LOCK_SVG;
+        btn.appendChild(lockSpan.firstElementChild);
+      }
+    });
   }
 
-  // 7. Active Lesson Gating & Preview Paywall
+  // 7. Active Lesson & Section Gating & Preview Paywall
   function checkActiveLessonAccess() {
     const hash = window.location.hash || '';
-    const match = /^#\/([\w-]+)(?:\/(\d+))?/.exec(hash);
-    if (!match) return;
+    const section = document.documentElement.dataset.section || '';
+    const match = /^#\/([\w-]+)(?:\/([\w-]+))?/.exec(hash);
+    const lessonId = section || (match ? match[1] : '');
+    if (!lessonId) return;
 
-    const lessonId = match[1];
-    const isFree = FREE_LESSONS.has(lessonId);
+    const isSectionView = section === 'practice' || section === 'blueprints' || section === 'cheatsheets'
+      || lessonId === 'practice' || lessonId === 'blueprints' || lessonId === 'cheatsheets';
+    const isFree = !isSectionView && FREE_LESSONS.has(lessonId);
     const hasPaid = currentUser && isUserPaid(currentUser);
 
     const oldOverlay = document.getElementById('lesson-paywall-overlay');
@@ -753,8 +767,9 @@
       return;
     }
 
-    // Gated Lesson Preview Mode
-    const stage = document.querySelector('.stage') || document.querySelector('.stage__scene');
+    // Gated Lesson / Section Preview Mode
+    const pageEl = isSectionView ? document.getElementById('page') : null;
+    const stage = pageEl || document.querySelector('.stage') || document.querySelector('.stage__scene');
     if (!stage) return;
 
     const overlay = document.createElement('div');
@@ -829,9 +844,14 @@
       if (btn) btn.onclick = showPaymentModal;
     }
 
-    const parent = stage.parentElement || stage;
+    const parent = pageEl ? pageEl : (stage.parentElement || stage);
     if (getComputedStyle(parent).position === 'static') {
       parent.style.position = 'relative';
+    }
+    if (pageEl) {
+      overlay.style.minHeight = '420px';
+      overlay.style.alignItems = 'center';
+      overlay.style.justifyContent = 'center';
     }
     parent.appendChild(overlay);
 
@@ -856,25 +876,36 @@
   }
 
   // Lifecycle listeners
+  const observer = new MutationObserver(() => {
+    renderTopbarAuth();
+    updateSidebarLocks();
+    const section = document.documentElement.dataset.section || '';
+    if ((section === 'practice' || section === 'blueprints' || section === 'cheatsheets')
+        && !document.getElementById('lesson-paywall-overlay')
+        && !(currentUser && isUserPaid(currentUser))) {
+      const pageEl = document.getElementById('page');
+      if (pageEl && pageEl.children.length > 0) {
+        checkActiveLessonAccess();
+      }
+    }
+  });
+
   window.addEventListener('DOMContentLoaded', () => {
     initFirebase();
     renderTopbarAuth();
     updateSidebarLocks();
     checkActiveLessonAccess();
+    if (document.body) {
+      observer.observe(document.body, { childList: true, subtree: true });
+    }
   });
 
   window.addEventListener('hashchange', () => {
     setTimeout(() => {
       checkActiveLessonAccess();
       updateSidebarLocks();
-    }, 50);
+    }, 80);
   });
-
-  const observer = new MutationObserver(() => {
-    renderTopbarAuth();
-    updateSidebarLocks();
-  });
-  observer.observe(document.body, { childList: true, subtree: true });
 
   window.DesignedToScaleAuth = {
     getUser: () => currentUser,

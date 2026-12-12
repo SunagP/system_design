@@ -6,6 +6,7 @@
   align-items: center;
   gap: 8px;
   margin-inline-start: 8px;
+  flex-shrink: 0;
 }
 
 .google-btn {
@@ -86,6 +87,7 @@
   text-decoration: underline;
   padding: 0 2px;
   margin-left: 2px;
+  white-space: nowrap;
 }
 
 .user-badge__logout:hover {
