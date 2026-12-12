@@ -76,13 +76,17 @@
       var w = innerWidth, h = innerHeight;
       document.documentElement.dataset.layout = w >= 1200 && h >= 560 ? 'desktop' : w >= 960 && h >= 600 ? 'tablet' : 'stack';
     </script>
+    <!-- warm up the connections the auth layer needs, without blocking the first paint -->
+    <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
+    <link rel="dns-prefetch" href="https://checkout.razorpay.com" />
+    <link rel="preload" href="/assets/jetbrains-mono-latin-wght-normal-B9CIFXIH.woff2" as="font" type="font/woff2" crossorigin />
     <script type="module" crossorigin src="/assets/index-CYJ8TvT2.js"></script>
     <link rel="stylesheet" crossorigin href="/assets/index-0cmmf6ek.css">
-    <link rel="stylesheet" href="/assets/auth-paywall.css">
-    <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
-    <script src="/razorpay-config.js"></script>
-    <script src="/firebase-config.js"></script>
-    <script src="/assets/auth-manager.js"></script>
+    <link rel="stylesheet" href="/assets/auth-paywall.css?v=20261212">
+    <!-- Razorpay's checkout.js is loaded on demand by auth-manager.js, only when someone opens the payment flow -->
+    <script defer src="/razorpay-config.js"></script>
+    <script defer src="/firebase-config.js"></script>
+    <script defer src="/assets/auth-manager.js?v=20261212"></script>
   </head>
   <body>
     <div id="app"></div>

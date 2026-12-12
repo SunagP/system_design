@@ -70,6 +70,34 @@
     <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
   </svg>`;
 
+  // Escape text before it goes into innerHTML (names/emails come from the identity provider)
+  function esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    })[c]);
+  }
+
+  // Razorpay's checkout.js (~150 KB + a hidden iframe) is only fetched when the payment flow opens
+  const RAZORPAY_SRC = 'https://checkout.razorpay.com/v1/checkout.js';
+  let razorpayPromise = null;
+  function loadRazorpay() {
+    if (window.Razorpay) return Promise.resolve(window.Razorpay);
+    if (razorpayPromise) return razorpayPromise;
+    razorpayPromise = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = RAZORPAY_SRC;
+      script.async = true;
+      script.onload = () => (window.Razorpay ? resolve(window.Razorpay) : reject(new Error('Razorpay unavailable')));
+      script.onerror = () => {
+        script.remove();
+        razorpayPromise = null; // allow a retry on the next click
+        reject(new Error('Could not load Razorpay checkout'));
+      };
+      document.head.appendChild(script);
+    });
+    return razorpayPromise;
+  }
+
   let currentUser = null;
   let firebaseApp = null;
   let firebaseAuth = null;
@@ -197,8 +225,18 @@
     return null;
   }
 
-  // Initialize Firebase App & Auth
-  async function initFirebase() {
+  // Initialize Firebase App & Auth (memoized: safe to call from several places at once)
+  let firebaseInitPromise = null;
+  function initFirebase() {
+    if (!firebaseInitPromise) {
+      firebaseInitPromise = doInitFirebase().then(() => {
+        if (!firebaseAuth) firebaseInitPromise = null; // failed: let a later call retry
+      });
+    }
+    return firebaseInitPromise;
+  }
+
+  async function doInitFirebase() {
     const cfg = getFirebaseConfig();
     if (!cfg) {
       isFirebaseConfigured = false;
@@ -253,7 +291,7 @@
             }, 600);
           }
         } else {
-          if (!currentUser || !currentUser.uid.startsWith('firebase-test')) {
+          if (!currentUser || !String(currentUser.uid || '').startsWith('firebase-test')) {
             setUser(null);
           }
         }
@@ -427,6 +465,7 @@
 
   function openAuthModal(errMsg = '') {
     closeAuthModal();
+    initFirebase(); // make sure the popup can open straight from the click
 
     const modal = document.createElement('div');
     modal.id = 'auth-modal-dialog';
@@ -448,7 +487,7 @@
 
         ${errMsg ? `
           <div style="background:#fee2e2; color:#b91c1c; padding:8px 12px; border-radius:8px; font-size:11.5px; margin-bottom:14px; border:1px solid #f87171; line-height:1.4;">
-            ${errMsg}
+            ${esc(errMsg)}
           </div>
         ` : ''}
 
@@ -509,7 +548,7 @@
           <div class="payment-icon-tile">✨</div>
           <div class="payment-title-group">
             <h2>Support the Project &amp; Unlock Lifetime Access</h2>
-            <span>Signed in as <b>${currentUser.email}</b></span>
+            <span>Signed in as <b>${esc(currentUser.email)}</b></span>
           </div>
         </div>
 
@@ -589,6 +628,9 @@
 
     document.body.appendChild(modal);
 
+    // warm up checkout.js while the reader looks at the modal
+    if (isKeyConfigured) loadRazorpay().catch(() => {});
+
     modal.querySelector('#pay-modal-close-btn').onclick = closePaymentModal;
     modal.onclick = (e) => { if (e.target === modal) closePaymentModal(); };
 
@@ -645,7 +687,7 @@
   }
 
   // 4. Razorpay Checkout Launcher
-  function launchRazorpayCheckout() {
+  async function launchRazorpayCheckout() {
     if (!currentUser) {
       signInWithGoogle();
       return;
@@ -653,6 +695,20 @@
 
     const cfg = window.RAZORPAY_CONFIG || {};
     const key = cfg.keyId || '';
+    const keyOk = Boolean(key && !key.includes('YOUR_KEY_HERE') && key.startsWith('rzp_'));
+
+    if (keyOk && !window.Razorpay) {
+      const payBtn = document.getElementById('execute-razorpay-btn');
+      if (payBtn) payBtn.disabled = true;
+      try {
+        await loadRazorpay();
+      } catch (e) {
+        if (payBtn) payBtn.disabled = false;
+        showToast('Could not reach Razorpay. Check your connection and try again.');
+        return;
+      }
+      if (payBtn) payBtn.disabled = false;
+    }
 
     if (window.Razorpay && key && !key.includes('YOUR_KEY_HERE') && key.startsWith('rzp_')) {
       try {
@@ -728,9 +784,9 @@
       const initial = (currentUser.displayName || currentUser.email || 'U')[0].toUpperCase();
 
       container.innerHTML = `
-        <div class="user-badge" title="Signed in: ${currentUser.email} (${hasPaid ? 'Lifetime Supporter' : 'Free Preview'})">
-          ${currentUser.photoURL ? `<img class="user-badge__avatar" src="${currentUser.photoURL}" alt="" />` : `<span class="user-badge__avatar">${initial}</span>`}
-          <span class="user-badge__name">${currentUser.displayName || currentUser.email.split('@')[0]}</span>
+        <div class="user-badge" title="Signed in: ${esc(currentUser.email)} (${hasPaid ? 'Lifetime Supporter' : 'Free Preview'})">
+          ${currentUser.photoURL ? `<img class="user-badge__avatar" src="${esc(currentUser.photoURL)}" alt="" referrerpolicy="no-referrer" loading="lazy" decoding="async" />` : `<span class="user-badge__avatar">${esc(initial)}</span>`}
+          <span class="user-badge__name">${esc(currentUser.displayName || currentUser.email.split('@')[0])}</span>
           ${hasPaid ? `<span class="supporter-badge">✨ Lifetime</span>` : `<button class="google-btn" id="topbar-pay-btn" style="padding:2px 8px; font-size:10.5px; background:#16a34a; color:#fff; border-color:var(--ink,#1c1917);">Unlock ₹49</button>`}
           <button class="user-badge__logout" id="auth-logout-btn">Sign out</button>
         </div>
@@ -846,6 +902,7 @@
 
     if (!currentUser) {
       // Step 1 Paywall: Sign in with Google (Strict Gmail)
+      initFirebase();
       overlay.innerHTML = `
         <div class="paywall-card">
           <span class="paywall-badge">
@@ -893,7 +950,7 @@
           </span>
           <h2 class="paywall-title">Unlock Full Access for ₹49</h2>
           <p class="paywall-desc" style="text-align:left;">
-            Hi <b>${currentUser.displayName || currentUser.email.split('@')[0]}</b>! To help cover our simulation server costs and keep adding new system design scenarios, we ask for a small one-time contribution.
+            Hi <b>${esc(currentUser.displayName || currentUser.email.split('@')[0])}</b>! To help cover our simulation server costs and keep adding new system design scenarios, we ask for a small one-time contribution.
             <br><br>
             Pay <strong>₹49 once</strong> for lifetime access to all 40 interactive lessons. No subscriptions or hidden fees.
           </p>
@@ -929,7 +986,8 @@
       if (!b._paywallIntercepted) {
         b._paywallIntercepted = true;
         b.addEventListener('click', (e) => {
-          if (!hasPaid && !isFree) {
+          // evaluated per click: the route or payment status may have changed since this was attached
+          if (!(currentUser && isUserPaid(currentUser)) && !isCurrentRouteFree()) {
             e.stopImmediatePropagation();
             e.preventDefault();
             if (!currentUser) {
@@ -977,12 +1035,24 @@
     }, 80);
   });
 
-  window.addEventListener('DOMContentLoaded', () => {
-    initFirebase();
+  function onReady() {
+    if (currentUser) {
+      initFirebase();
+    } else if ('requestIdleCallback' in window) {
+      requestIdleCallback(() => initFirebase(), { timeout: 2500 });
+    } else {
+      setTimeout(initFirebase, 1200);
+    }
     observerTarget = document.getElementById('app') || document.body;
     syncUIWithoutLoop();
     checkActiveLessonAccess();
-  });
+  }
+
+  if (document.readyState === 'loading') {
+    window.addEventListener('DOMContentLoaded', onReady, { once: true });
+  } else {
+    onReady();
+  }
 
   window.addEventListener('hashchange', () => {
     setTimeout(() => {
